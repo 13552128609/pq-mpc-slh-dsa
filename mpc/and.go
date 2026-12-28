@@ -16,47 +16,71 @@ import (
 // added to z_U. A term with U != V can be computed by every node outside
 // U ∪ V (at least n-2f >= f+1 of them). Terms are grouped by a pair of such
 // nodes (s, c): the sender s and the checker c both compute the group's
-// XOR g. The message g ⊕ masks is re-shared into one sub-share T* (a subset
-// containing s but not c), hidden by PRSS masks from every subset that
-// avoids both s and c; holders of those subsets add the masks locally.
+// XOR g.
 //
-// s sends the message to the holders of T*, and c sends the same message
-// (in a deployment, a hash of it). Any difference is a dispute between s
-// and c, at least one of whom is malicious, so both can be made to publish
-// the inputs they share; everyone recomputes the message and blames
-// whichever party's signed message is wrong. The correct value is then
-// used, so the computation goes on: misbehaviour cannot stop it.
+// The message g ⊕ masks is re-shared into one sub-share T* that s and c
+// both hold, so only the other holders of T* need to receive it. It is
+// hidden by PRSS masks from every other subset that avoids both s and c;
+// holders of those subsets add the masks locally. Any f recipients miss at
+// least one mask (the subset made of themselves), so the message looks
+// random to them.
+//
+// s sends the message; c sends each recipient only a hash of the message
+// it computed itself. A mismatch is a dispute between s and c, at least one
+// of whom is malicious, so both can be made to publish the inputs they
+// share; everyone recomputes the message and blames whichever party's
+// signed message (or hash) is wrong. The correct value is then used, so the
+// computation goes on: misbehaviour cannot stop it.
+//
+// Pairs are chosen with Turán's construction: split the active nodes into f
+// near-equal groups and take every pair inside a group. Any f+1 nodes then
+// include such a pair, and every term's set of computing nodes has at least
+// f+1 members, so these pairs cover all terms (9 pairs for n=7, f=2; 6 for
+// n=4, f=1). Terms whose computing set shrank below f+1 after eliminations
+// fall back to any pair (or a lone sender) inside it.
+
+// hashWords is the size of the checker's hash in 64-bit words (256 bits).
+const hashWords = 4
 
 type pairTask struct {
-	s, c   int // sender and checker (c = -1 once too few nodes remain)
+	s, c   int // sender and checker (c = -1 when only one node can compute the terms)
 	terms  [][2]int
 	masks  []int // subsets whose PRSS masks hide the message
-	tstar  int   // subset that receives the message
-	recips []int // active holders of tstar other than c
+	tstar  int   // subset that receives the message, held by s and c
+	recips []int // active holders of tstar other than s and c
 }
 
 type multPlan struct{ pairs []pairTask }
 
 func (e *Engine) buildPlan() *multPlan {
 	s := e.S
+	var active []int
 	var am uint32
 	for p, a := range e.Active {
 		if a {
+			active = append(active, p)
 			am |= 1 << p
 		}
 	}
-	pl := &multPlan{}
-	find := func(set uint32) int {
-		for i, pt := range pl.pairs {
-			pm := uint32(1) << pt.s
-			if pt.c >= 0 {
-				pm |= 1 << pt.c
-			}
-			if set&pm == pm && (pt.c >= 0) == (bits.OnesCount32(set) >= 2) {
-				return i
+	// Turán pairs: nodes split round-robin into f groups.
+	var cand [][2]int
+	for i, p := range active {
+		for j := i + 1; j < len(active); j++ {
+			if i%s.F == j%s.F {
+				cand = append(cand, [2]int{p, active[j]})
 			}
 		}
-		return -1
+	}
+	pl := &multPlan{}
+	index := map[[2]int]int{}
+	get := func(a, b int) int {
+		k := [2]int{a, b}
+		if i, ok := index[k]; ok {
+			return i
+		}
+		pl.pairs = append(pl.pairs, pairTask{s: a, c: b})
+		index[k] = len(pl.pairs) - 1
+		return len(pl.pairs) - 1
 	}
 	for u := range s.Sets {
 		for v := range s.Sets {
@@ -64,35 +88,46 @@ func (e *Engine) buildPlan() *multPlan {
 				continue
 			}
 			set := s.Full &^ (s.Sets[u] | s.Sets[v]) & am
-			i := find(set)
-			if i < 0 {
-				pt := pairTask{s: bits.TrailingZeros32(set), c: -1}
-				if rest := set &^ (1 << pt.s); rest != 0 {
-					pt.c = bits.TrailingZeros32(rest)
+			i := -1
+			for _, pr := range cand {
+				if set&(1<<pr[0]) != 0 && set&(1<<pr[1]) != 0 {
+					i = get(pr[0], pr[1])
+					break
 				}
-				pl.pairs = append(pl.pairs, pt)
-				i = len(pl.pairs) - 1
+			}
+			if i < 0 { // after eliminations: any pair, or a lone sender
+				a := bits.TrailingZeros32(set)
+				b := -1
+				if rest := set &^ (1 << a); rest != 0 {
+					b = bits.TrailingZeros32(rest)
+				}
+				i = get(a, b)
 			}
 			pl.pairs[i].terms = append(pl.pairs[i].terms, [2]int{u, v})
 		}
 	}
 	for i := range pl.pairs {
 		pt := &pl.pairs[i]
+		if i%2 == 1 && pt.c >= 0 { // alternate roles to balance sending
+			pt.s, pt.c = pt.c, pt.s
+		}
 		pm := uint32(1) << pt.s
 		if pt.c >= 0 {
 			pm |= 1 << pt.c
 		}
 		pt.tstar = -1
 		for t, m := range s.Sets {
-			if m&pm == 0 {
-				pt.masks = append(pt.masks, t)
+			if m&pm != 0 {
+				continue
 			}
-			if pt.tstar < 0 && m&(1<<pt.s) != 0 && (pt.c < 0 || m&(1<<pt.c) == 0) {
+			if pt.tstar < 0 {
 				pt.tstar = t
+			} else {
+				pt.masks = append(pt.masks, t)
 			}
 		}
 		for _, h := range e.activeHolders(pt.tstar) {
-			if h != pt.c {
+			if h != pt.s && h != pt.c {
 				pt.recips = append(pt.recips, h)
 			}
 		}
@@ -197,11 +232,10 @@ func (e *Engine) AndInto(z, x, y Vec) {
 	for i := range pl.pairs {
 		pt := &pl.pairs[i]
 		vs, vc := vals[i][0], vals[i][1]
-		senders := uint64(1)
+		e.Stats.MultWords += uint64(len(pt.recips)) * uint64(n)
 		if pt.c >= 0 {
-			senders = 2
+			e.Stats.MultWords += uint64(len(pt.recips)) * hashWords
 		}
-		e.Stats.MultWords += senders * uint64(len(pt.recips)) * uint64(n)
 		msg[i] = vs
 		if pt.c >= 0 && !slices.Equal(vs, vc) {
 			msg[i] = e.resolveMult(pt, gate, x, y, masks[i], vs, vc)
@@ -267,7 +301,7 @@ func (e *Engine) resolveMult(pt *pairTask, gate uint64, x, y Vec, masks [][]uint
 		e.Blame(pt.s, phase, fmt.Sprintf("signed message to sub-share %d differs from the value recomputed from published inputs", pt.tstar))
 	}
 	if !slices.Equal(vc, correct) {
-		e.Blame(pt.c, phase, fmt.Sprintf("signed check message for sub-share %d differs from the value recomputed from published inputs", pt.tstar))
+		e.Blame(pt.c, phase, fmt.Sprintf("signed hash of its check message for sub-share %d does not match the value recomputed from published inputs", pt.tstar))
 	}
 	return correct
 }
