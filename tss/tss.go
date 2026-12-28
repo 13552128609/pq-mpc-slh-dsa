@@ -199,7 +199,7 @@ func (s *System) inputSC() (mpc.Vec, error) {
 // DKG generates the group key with no dealer. C contributes s_C and a
 // public commitment to it; each node contributes a random share of s_N;
 // the top XMSS tree is computed in MPC and only its root is published.
-func DKG(cfg Config) (*System, *Report, error) {
+func DKG(cfg Config) (sys *System, rep *Report, err error) {
 	start := time.Now()
 	sch, err := rss.New(cfg.N, cfg.F)
 	if err != nil {
@@ -209,10 +209,19 @@ func DKG(cfg Config) (*System, *Report, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	defer func() {
+		if r := recover(); r != nil {
+			if r != mpc.ErrTooManyFaults {
+				panic(r)
+			}
+			rep = &Report{Stats: e.Stats, Duration: time.Since(start), Blames: e.Blames}
+			sys, err = nil, mpc.ErrTooManyFaults
+		}
+	}()
 	s := &System{E: e, cache: &cache{trees: map[cacheTree][slh.Leaves]slh.Node{}, sigs: map[cacheSig][]byte{}}}
 	sid := randNode()
 	copy(s.sid[:], sid[:])
-	rep := &Report{}
+	rep = &Report{}
 	done := func(err error) (*System, *Report, error) {
 		rep.Stats, rep.Duration, rep.Blames = e.Stats, time.Since(start), e.Blames
 		return s, rep, err
@@ -259,6 +268,21 @@ func DKG(cfg Config) (*System, *Report, error) {
 	s.Key.PKRoot = slh.XMSSRoot(&s.Key.PKSeed, slh.D-1, 0, &pks)
 	s.cache.trees[cacheTree{slh.D - 1, 0}] = pks
 	return done(nil)
+}
+
+// recoverFaults ends a signing session cleanly when more than f nodes have
+// been blamed (see mpc.ErrTooManyFaults).
+func (s *System) recoverFaults(rep **Report, err *error) {
+	if r := recover(); r != nil {
+		if r != mpc.ErrTooManyFaults {
+			panic(r)
+		}
+		*err = mpc.ErrTooManyFaults
+		if *rep == nil {
+			*rep = &Report{}
+		}
+		(*rep).Blames = append([]mpc.Blame(nil), s.E.Blames...)
+	}
 }
 
 // chainJob is one WOTS+ chain to evaluate in MPC.

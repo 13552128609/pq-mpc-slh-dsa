@@ -76,4 +76,5 @@ go run ./cmd/pqtss-demo -faults C:input         # 协调者输入与承诺不符
 
 ## 已知问题
 
-- n=7、f=2 且 DKG 中已剔除 2 个作恶节点时，签名阶段偶发（约 3/4）把一个诚实节点误判为作恶。剔除到第 3 个节点后诚实节点不足，生成乘法计划时 panic（`index out of range [-1]`）。MPC 层单独测试（`mpc/elim_test.go`）无法复现，问题在 `tss` 层，正在排查。n=4、以及 n=7 无作恶节点的情况不受影响。
+- 曾有 4 次 n=7、f=2（DKG 中已剔除 2 个作恶节点）的签名中，一个诚实节点被误判为作恶：它持有的子份额副本与其他诚实持有者不一致。之后 13 次同样配置的运行全部正常，竞态检测（`go test -race`）也没有发现问题，原因尚未查明。
+- 现在被点名的节点超过 f 个时，DKG 和签名会返回 `mpc.ErrTooManyFaults` 并列出被点名的节点，不再 panic（见 `TestTooManyFaultsAborts`）。

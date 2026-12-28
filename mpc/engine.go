@@ -11,6 +11,7 @@ package mpc
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -119,6 +120,30 @@ func (e *Engine) has(p int, f Fault) bool { return e.Faults[p]&f != 0 }
 
 // Faulty reports whether party p was configured with fault f.
 func (e *Engine) Faulty(p int, f Fault) bool { return e.has(p, f) }
+
+// ErrTooManyFaults is the panic value MPC operations raise once more than f
+// nodes have been blamed: the honest-majority assumption no longer holds, so
+// no result can be trusted and the session must stop. Callers recover it
+// with Recover.
+var ErrTooManyFaults = errors.New("mpc: more than f nodes blamed, honest majority lost")
+
+// Recover turns an ErrTooManyFaults panic into an error in *err; any other
+// panic is re-raised. Use it as: defer mpc.Recover(&err).
+func Recover(err *error) {
+	if r := recover(); r != nil {
+		if r == ErrTooManyFaults {
+			*err = ErrTooManyFaults
+			return
+		}
+		panic(r)
+	}
+}
+
+func (e *Engine) checkFaults() {
+	if len(e.Eliminated()) > e.S.F {
+		panic(ErrTooManyFaults)
+	}
+}
 
 // Blame records an identified deviation. A blamed node is eliminated: it
 // takes no further part, and the remaining nodes keep an honest majority

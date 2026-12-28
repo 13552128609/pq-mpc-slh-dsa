@@ -20,11 +20,12 @@ const (
 // Sign produces a standard SLH-DSA-SHAKE-128f signature on msg under the
 // context ctx (FIPS 205 pure signing). C starts the session; the nodes run
 // the MPC; secrets are opened only in the final round.
-func (s *System) Sign(msg, ctx []byte) ([]byte, *Report, error) {
+func (s *System) Sign(msg, ctx []byte) (sig []byte, rep *Report, err error) {
+	defer s.recoverFaults(&rep, &err)
 	start := time.Now()
 	e, pk := s.E, &s.Key.PKSeed
 	before, nb := e.Stats, len(e.Blames)
-	rep := &Report{}
+	rep = &Report{}
 	done := func(sig []byte, err error) ([]byte, *Report, error) {
 		rep.Stats, rep.Duration = e.Stats.Sub(before), time.Since(start)
 		rep.Blames = append([]mpc.Blame(nil), e.Blames[nb:]...)
@@ -157,7 +158,7 @@ func (s *System) Sign(msg, ctx []byte) ([]byte, *Report, error) {
 		}
 	}
 	fauth, _ := slh.ForsTrees(pk, idxTree, idxLeaf, run.forsLeaves, fidx)
-	sig := make([]byte, 0, slh.SigSize)
+	sig = make([]byte, 0, slh.SigSize)
 	sig = append(sig, r[:]...)
 	sig = slh.AppendForsSig(sig, &sks, &fauth)
 	next := slh.K

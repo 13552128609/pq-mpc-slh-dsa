@@ -106,3 +106,15 @@ func TestCoordinatorCheating(t *testing.T) {
 		t.Fatalf("blames = %v", rep.Blames)
 	}
 }
+
+// More than f misbehaving nodes break the honest-majority assumption: the
+// session must stop with an error naming them, not crash.
+func TestTooManyFaultsAborts(t *testing.T) {
+	_, rep, err := DKG(Config{N: 4, F: 1, Faults: map[int]mpc.Fault{1: mpc.FaultMult, 2: mpc.FaultMult}})
+	if err != mpc.ErrTooManyFaults {
+		t.Fatalf("got %v, want ErrTooManyFaults", err)
+	}
+	if rep == nil || len(rep.Blames) < 2 {
+		t.Fatalf("blames not reported: %+v", rep)
+	}
+}

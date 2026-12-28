@@ -142,6 +142,7 @@ func (e *Engine) And(x, y Vec) Vec {
 
 // AndInto writes x AND y into z.
 func (e *Engine) AndInto(z, x, y Vec) {
+	e.checkFaults()
 	if e.plan == nil {
 		e.plan = e.buildPlan()
 	}

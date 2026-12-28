@@ -30,6 +30,7 @@ func flipped(w []uint64) []uint64 {
 // honest (so the dealer is the cheater and its contribution is void), or
 // the complainer is malicious and already holds that sub-share.
 func (e *Engine) Deal(dealer int, value []uint64, tag string) (Vec, error) {
+	e.checkFaults()
 	sub, err := e.S.Split(rand.Reader, value)
 	if err != nil {
 		return Vec{}, err
@@ -89,6 +90,7 @@ func (e *Engine) Deal(dealer int, value []uint64, tag string) (Vec, error) {
 // holder whose signed post differs is blamed. With n >= 3f+1 the opening
 // always succeeds, so a liar cannot stop it.
 func (e *Engine) Open(v Vec, tag string) []uint64 {
+	e.checkFaults()
 	out := make([]uint64, v.Len)
 	var liars []int
 	for t := range e.S.Sets {
